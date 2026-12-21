@@ -149,6 +149,12 @@ hr{border:0;height:1px;background:#7792c244;margin:18px 0}
 #toast{position:fixed;bottom:4%;left:50%;transform:translate(-50%,15px);z-index:10;background:#07152aee;border:1px solid #aecbff66;padding:.85em 1.3em;font-weight:700;border-radius:14px;opacity:0;transition:.22s;pointer-events:none;text-align:center;max-width:96vw;width:max-content}
 #toast.show{transform:translate(-50%,0);opacity:1}
 #view{width:100%;height:100%;touch-action:none}
+#view canvas{display:block;width:100%;height:100%;pointer-events:none}
+#loading{position:absolute;inset:0;display:grid;place-items:center;z-index:12;background:#03102675;touch-action:none}
+#loading span{display:flex;gap:12px;align-items:center;padding:15px 22px;color:white;background:#061530ef;border:1px solid #eff9ff40;border-radius:14px;font-weight:800}
+#loading span:before{content:"";width:16px;height:16px;border-radius:50%;border:3px solid #ffffff35;border-top-color:var(--sun);animation:preparing .75s linear infinite}
+@keyframes preparing{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#loading span:before{animation:none}}
 #race{touch-action:none}
 .hud{pointer-events:none;background:linear-gradient(#06132b88,transparent 22%,transparent 76%,#03163588);text-shadow:0 2px 6px #031125cd;font-weight:850}
 .hud button{pointer-events:auto;touch-action:none}
@@ -540,7 +546,7 @@ hr{border:0;height:1px;background:#7792c244;margin:18px 0}
     </section>
   </section>
   <section id="race" hidden aria-label="주행 화면">
-    <canvas id="view" aria-label="라이더를 조작하는 게임 화면"></canvas>
+    <div id="view"><canvas aria-label="라이더를 조작하는 게임 화면"></canvas></div>
     <div id="hud" class="hud">
       <div class="topHUD">
         <div class="stats"><div id="life"></div><b id="score"></b><div id="loot"></div></div>
@@ -570,6 +576,7 @@ hr{border:0;height:1px;background:#7792c244;margin:18px 0}
       <div class="bar" id="charge"><i></i></div>
     </div>
   </section>
+  <div id="loading" role="status" hidden><span></span></div>
   <dialog id="panel" aria-labelledby="dialogTitle">
     <div id="dialogBody"></div>
   </dialog>
@@ -2390,6 +2397,7 @@ void main(){
 }`;
 const shadowFrag=`#version 300 es
 precision highp float;
+precision highp int;
 in vec2 leafUV;
 flat in int leaf;
 uniform sampler2D canopy;
@@ -2414,6 +2422,7 @@ void main(){
 }`;
 const frag=`#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2DShadow;
 in vec3 world;
 in vec3 norm;
@@ -2656,6 +2665,14 @@ uniform float motion,night;
 void main(){
  vec2 uv=pos*.5+.5;
  vec3 c=texture(scene,uv).rgb;
+ // The scene is single-sampled. Soften high-contrast subpixel edges only.
+ vec2 stepUV=.55/vec2(textureSize(scene,0));
+ vec3 n=texture(scene,uv+vec2(0.,stepUV.y)).rgb;
+ vec3 s=texture(scene,uv-vec2(0.,stepUV.y)).rgb;
+ vec3 e=texture(scene,uv+vec2(stepUV.x,0.)).rgb;
+ vec3 w=texture(scene,uv-vec2(stepUV.x,0.)).rgb;
+ vec3 delta=abs(n-s)+abs(e-w);
+ c=mix(c,(n+s+e+w)*.25,.44*smoothstep(.17,.61,dot(delta,vec3(.299,.587,.114))));
  float r=dot(pos,pos);
  vec2 streak=pos*r*motion*.0049;
  if(motion>.04){
@@ -2717,6 +2734,9 @@ class GPU{
   }
   this.finish=program(gl,skyVert,finishFrag);
   this.scene=texture();
+  this.sceneFbo=gl.createFramebuffer();
+  this.sceneDepth=gl.createRenderbuffer();
+  if(!this.sceneFbo||!this.sceneDepth||!this.scene)throw Error('Cannot allocate scene buffer');
   this.maps={};
   for(const name of ['surfaces','canopy']){
    const tex=texture();
@@ -2737,9 +2757,44 @@ class GPU{
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   this.lookup=new Map();
  }
+ // Never copy from the browser's opaque, potentially multisampled back buffer.
+ // The post-processing texture is the colour attachment of our own framebuffer.
+ beginScene(w,h){
+  const gl=this.gl,T=gl.TEXTURE_2D,F=gl.FRAMEBUFFER,R=gl.RENDERBUFFER;
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindFramebuffer(F,this.sceneFbo);
+  if(this.w!==w||this.h!==h){
+   gl.bindTexture(T,this.scene);
+   gl.texImage2D(T,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+   gl.texParameteri(T,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+   gl.framebufferTexture2D(F,gl.COLOR_ATTACHMENT0,T,this.scene,0);
+   gl.bindRenderbuffer(R,this.sceneDepth);
+   gl.renderbufferStorage(R,gl.DEPTH_COMPONENT24,w,h);
+   gl.framebufferRenderbuffer(F,gl.DEPTH_ATTACHMENT,R,this.sceneDepth);
+   gl.bindRenderbuffer(R,null);
+   if(gl.checkFramebufferStatus(F)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete scene framebuffer');
+   this.w=w;this.h=h;this.inspect=true;
+  }
+  gl.bindTexture(T,null);
+  gl.viewport(0,0,w,h);
+ }
+ // A context may be created successfully but present only black pixels.
+ // Read one vertical line on first presentation and after a resize, never in the hot loop.
+ verifyFrame(){
+  const gl=this.gl;
+  const line=new Uint8Array(4*gl.drawingBufferHeight);
+  gl.readPixels(gl.drawingBufferWidth>>1,0,1,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,line);
+  const err=gl.getError();
+  if(err!==gl.NO_ERROR)throw Error('WebGL frame error '+err);
+  for(let i=0;i<line.length;i+=4){
+   if((line[i]|line[i+1]|line[i+2])>5){this.inspect=false;return;}
+  }
+  throw Error('Empty WebGL frame');
+ }
  clear(mesh){if(mesh.buffer){this.gl.deleteBuffer(mesh.buffer);mesh.buffer=null;}}
  render(cam,pieces,moving){
   const gl=this.gl,T=gl.TEXTURE_2D;
+  if(gl.isContextLost()||!gl.drawingBufferWidth||!gl.drawingBufferHeight)throw Error('WebGL context unavailable');
   const use=(p)=>{gl.useProgram(p);return name=>{
     if(!this.lookup.has(p))this.lookup.set(p,{});
     const locations=this.lookup.get(p);
@@ -2779,7 +2834,7 @@ class GPU{
   gl.uniform1i(u('canopy'),4);
   draw(moving,true);
   for(const chunk of pieces)if(chunk.closest<61)draw(chunk,true);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cam.W,cam.H);
+  this.beginScene(cam.W,cam.H);
   gl.clear(gl.DEPTH_BUFFER_BIT);gl.disable(gl.DEPTH_TEST);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(T,this.skyMap);
   if(cam.sky?.complete&&cam.sky.naturalWidth&&cam.sky!==this.image){
@@ -2806,19 +2861,14 @@ class GPU{
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.depthMask(false);
   draw(moving,false,true);
   gl.disable(gl.BLEND);gl.depthMask(true);
-  // Resolve the antialiased framebuffer in GPU memory. Mip levels supply
-  // a soft highlight pass without a full-size blur on every pixel.
+  // Detach the draw target before sampling it for the final pass.
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);
   gl.disable(gl.DEPTH_TEST);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(T,this.scene);
-  if(this.w!==cam.W||this.h!==cam.H){
-   this.w=cam.W;this.h=cam.H;
-   gl.texImage2D(T,0,gl.RGBA,this.w,this.h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
-   gl.texParameteri(T,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-  }
-  gl.copyTexSubImage2D(T,0,0,0,0,0,cam.W,cam.H);
   gl.generateMipmap(T);
   u=use(this.finish);gl.uniform1i(u('scene'),0);
   gl.uniform1f(u('motion'),cam.motion);gl.uniform1f(u('night'),cam.night);
   gl.drawArrays(gl.TRIANGLES,0,3);
+  if(this.inspect)this.verifyFrame();
  }
 }
 root.RiderGPU=GPU;
@@ -2841,12 +2891,19 @@ function readMap(name,size){
  if(!source.complete||!source.naturalWidth)return null;
  const canvas=document.createElement('canvas');
  const w=canvas.width=size,h=canvas.height=Math.round(size*source.naturalHeight/source.naturalWidth);
- const ctx=canvas.getContext('2d');ctx.drawImage(source,0,0,w,h);
- return {w,h,rgba:ctx.getImageData(0,0,w,h).data};
+ try{
+  const ctx=canvas.getContext('2d');ctx.drawImage(source,0,0,w,h);
+  return {w,h,rgba:ctx.getImageData(0,0,w,h).data};
+ }catch{
+  // A restrictive web view can allow canvas drawing but deny pixel reads.
+  // Keep the shaded terrain and don't repeat the blocked read every frame.
+  return false;
+ }
 }
 class Software{
  constructor(canvas){
   this.g=canvas.getContext('2d',{alpha:false,willReadFrequently:true});
+  if(!this.g)throw Error('Canvas unavailable');
   this.lite=true;this.W=0;
  }
  clear(){}
@@ -2860,8 +2917,8 @@ class Software{
    this.buf=new Uint32Array(this.image.data.buffer);
   }
   const buf=this.buf,depth=this.depth;
-  const trees=this.trees||(this.trees=readMap('canopy',768));
-  const maps=this.maps||(this.maps=readMap('surfaces',768));
+  const trees=this.trees??(this.trees=readMap('canopy',768));
+  const maps=this.maps??(this.maps=readMap('surfaces',768));
   depth.fill(0);buf.fill(0);
   g.fillStyle='rgb('+haze.map(byte).join(',')+')';g.fillRect(0,0,W,H);
   const [A,B,F]=axes;
@@ -3037,33 +3094,57 @@ summit.src=root.RiderFiles?.summit||new URL('../assets/summit.webp',document.cur
 class Descent{
  constructor(view,scenes,software=false){
   this.view=view;this.scenes=scenes;
-  const gl=!software&&view.getContext('webgl2',{alpha:false,antialias:true,depth:true,powerPreference:'high-performance',preserveDrawingBuffer:false});
-  if(gl){
-   try{this.renderer=new RiderGPU(gl);}
-   catch(error){
-    console.warn('Using the software renderer',error);
-    const overlay=document.createElement('canvas');
-    overlay.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
-    view.insertAdjacentElement('afterend',overlay);
-    this.view=overlay;
+  this.reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  this.chunks=new Map();
+  if(!software){
+   try{
+    // Depth and antialiasing live in the scene pass, not in the browser surface.
+    const gl=view.getContext('webgl2',{alpha:false,antialias:false,depth:false,preserveDrawingBuffer:false});
+    if(gl){
+     this.renderer=new RiderGPU(gl);
+     view.addEventListener('webglcontextlost',()=>{this.lost=true;},{once:true});
+    }
+   }catch(error){
+    console.warn('WebGL startup failed',error);
+    this.freshCanvas();
    }
   }
   if(!this.renderer)this.renderer=new RiderSoft(this.view);
+  this.configure();
+  this.reset();
+ }
+ freshCanvas(){
+  // A canvas already bound to WebGL cannot switch to 2D. Only replace the
+  // drawing surface. The parent keeps pointer capture, handlers and layout.
+  const next=this.view.cloneNode(false);
+  this.view.replaceWith(next);
+  this.view=next;
+ }
+ configure(){
   this.lite=this.renderer.lite;
   this.view.dataset.mode=this.lite?'CPU 3D':'WebGL 2';
-  this.chunks=new Map();this.moving=new Mesh(this.lite,550000);
-  this.reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  this.moving=new Mesh(this.lite,550000);
   this.dynamic=1;this.cost=0;this.frames=0;
-  this.reset();this.resize();
+  this.resize();
+ }
+ useSoftware(){
+  if(this.lite)return;
+  this.freshCanvas();
+  this.chunks.clear();
+  this.renderer=new RiderSoft(this.view);
+  this.configure();
  }
  reset(){
+  if(!this.lite)this.renderer.inspect=true;
   this.turn=0;this.lag=0;this.burst=0;this.spray=[];this.spark=0;this.trace=[];
   this.jets=[];this.boostLens=0;this.last=0;this.cameraY=0;this.kick=0;this.course=-1;this.view.style.filter='';
  }
  resize(){
   const w=this.view.clientWidth||innerWidth,h=this.view.clientHeight||innerHeight;
   const ratio=min(devicePixelRatio||1,this.lite?1:1.75,sqrt((this.lite?340000:1970000)/(w*h)))*this.dynamic;
-  this.view.width=this.W=max(1,floor(w*ratio));this.view.height=this.H=max(1,floor(h*ratio));
+  this.W=max(1,floor(w*ratio));this.H=max(1,floor(h*ratio));
+  if(this.view.width!==this.W)this.view.width=this.W;
+  if(this.view.height!==this.H)this.view.height=this.H;
  }
  effect(key){
   if(key==='hit'||key==='block')this.kick=key==='hit'?.245:.09;
@@ -3303,6 +3384,20 @@ class Descent{
   }
  }
  render(s,dt){
+  if(!this.lite){
+   try{
+    if(this.lost)throw Error('WebGL context lost');
+    return this.draw(s,dt);
+   }catch(error){
+    console.warn('Switching to CPU 3D',error);
+    this.useSoftware();
+    // Redraw the same state. Never advance the simulation twice.
+    dt=0;
+   }
+  }
+  this.draw(s,dt);
+ }
+ draw(s,dt){
   if(this.course!==s.course.id||s.local<this.last-5){
    for(const g of this.chunks.values())this.renderer.clear(g);
    this.chunks.clear();this.course=s.course.id;this.trace=[];this.spray=[];this.jets=[];
@@ -3558,6 +3653,11 @@ root.RiderDescent=Descent;
   refresh();reveal(false);
 
   let lastFrame=0,acc=0,phase=0,notice=0,shownHint=0,lastHud=0,lastLife='',lastBuffs='',frame=0;
+  const bootKey='gravity-shift.starting';
+  let safeMode=new URLSearchParams(location.search).get('safe')==='1';
+  // If the web view was killed during GL setup, don't repeat it on reload.
+  try{safeMode=safeMode||sessionStorage.getItem(bootKey)==='1';}catch{}
+  if(safeMode)document.querySelector('.intro p').textContent='호환 모드 · CPU 3D';
   let press=null, jumpFinger=null,space=false,keys=new Set();
   const STEP=1/90;
   function cancelInput(){
@@ -3671,14 +3771,50 @@ root.RiderDescent=Descent;
     $('race').hidden=true;$('home').hidden=false;refresh();reveal(false);
   }
   function start(){
+    if(page==='loading')return;
     if(page==='pause')commitResult();
     panel.close();$('toast').classList.remove('show');
     cancelInput();wakeSound();cancelAnimationFrame(frame);
     sessionDay=today();
     if(daily) state.course=courseOfDay();
-    $('home').hidden=true;$('race').hidden=false;
-    if(!painter)painter=new RiderDescent($('view'),scenes);
-    else {painter.reset();painter.resize();}
+    page='loading';
+    $('home').inert=true;
+    $('loading').firstElementChild.textContent=courses[state.course].name+' 준비 중';
+    $('loading').hidden=false;
+    // Present the loading state before shader compilation or terrain setup.
+    frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(launch);});
+  }
+  function graphicsFailure(error){
+    console.error('Ride interrupted',error);
+    cancelAnimationFrame(frame);
+    safeMode=true;
+    $('loading').hidden=true;$('home').inert=false;
+    if(page!=='loading'&&run)commitResult();
+    run=null;painter=null;page='home';breeze();
+    $('race').hidden=true;$('home').hidden=false;
+    const surface=$('view').firstElementChild;
+    surface.replaceWith(surface.cloneNode(false));
+    show('graphics','화면을 불러오지 못했어요',
+     '<p>그래픽 효과를 줄인 호환 모드로 다시 시작할 수 있어요.</p>'+
+     '<div class="foot"><button class="soft" id="back">처음으로</button><button class="primary" id="safeRetry">호환 모드로 시작</button></div>','small');
+    $('back').onclick=close;$('safeRetry').onclick=start;
+  }
+  function launch(now){
+    if(page!=='loading')return;
+    try{
+      $('race').hidden=false;
+      if(!painter){
+        if(!safeMode)try{sessionStorage.setItem(bootKey,'1');}catch{}
+        painter=new RiderDescent($('view').firstElementChild,scenes,safeMode);
+      }else {painter.reset();painter.resize();}
+      beginRun();
+      drawFrame(now);
+      $('home').hidden=true;$('home').inert=false;$('loading').hidden=true;
+      try{sessionStorage.removeItem(bootKey);}catch{}
+      if(document.hidden)pause();
+    }catch(error){graphicsFailure(error);}
+  }
+  function beginRun(){
     run=new RiderRun({...state,seed:challenge?.seed??(daily?sessionDay:Math.floor(Math.random()*4294967295))},event);
     page='play';modal='';saved=false;lastFrame=0;phase=1.36;acc=0;lastHud=-1;lastLife='';lastBuffs='?';
     $('skillFace').style.cssText=faceCSS(run.rider);
@@ -3687,10 +3823,12 @@ root.RiderDescent=Descent;
     callout(run.course.name,1.24);
     hint(touch.matches?'초상화 탭은 고유기 · ↑ → ↓ ← 밀어 콤보!':'← → 이동  ·  Space 점프  ·  E 고유기  ·  I L K J 콤보!',4.7);
     updateHUD(true);chime();
-    frame=requestAnimationFrame(loop);
   }
   function loop(now){
     if(page!=='play')return;
+    try{drawFrame(now);}catch(error){graphicsFailure(error);}
+  }
+  function drawFrame(now){
     const dt=lastFrame?Math.max(0,Math.min(.087,(now-lastFrame)/1000)):0;lastFrame=now;
     notice-=dt;shownHint-=dt;
     if(phase>0){
@@ -3712,13 +3850,18 @@ root.RiderDescent=Descent;
     show('pause','일시 정지',
       '<div class="summary">'+face(run.rider)+'<h3>'+fmt(run.dist)+' m</h3><h4>'+run.course.name+' · '+run.ride.name+'</h4><p>'+run.course.hint+'</p></div>'+
       '<hr><p><b>'+run.ride.skill+'</b> · '+run.ride.effect+'</p><p>초상화 탭 또는 E로 고유기, 상하좌우로 밀거나 I J K L로 회전해요. ↑ → ↓ ← 콤보로 가속하고, 한 번 더 밀어 필살기를 쓰세요.</p>'+
+      (!painter.lite?'<button class="soft" id="compat">호환 모드로 계속</button>':'')+
       '<div class="foot"><button class="soft" id="pauseSound"></button><button class="soft" id="quit">처음으로</button><button class="primary" id="continue">계속 달리기</button></div>','small',false);
+    if($('compat'))$('compat').onclick=()=>{
+      try{painter.useSoftware();resume();}catch(error){graphicsFailure(error);}
+    };
     const update=()=>$('pauseSound').innerHTML=icon(state.sound?'volume':'mute')+(state.sound?'소리 켬':'소리 끔');
     update();$('pauseSound').onclick=()=>{toggleSound();update();};
     $('continue').onclick=resume;$('quit').onclick=home;
   }
   function resume(){
     if(page!=='pause')return;
+    if(!painter.lite)painter.renderer.inspect=true;
     panel.close();modal='';page='play';lastFrame=0;wakeSound();frame=requestAnimationFrame(loop);
   }
   function endScreen(){
@@ -3788,8 +3931,6 @@ root.RiderDescent=Descent;
   };
   $('brake').onpointerup=$('brake').onpointercancel=$('brake').onlostpointercapture=()=>{brakeTouch=false;braking();};
   const canvas=$('view');
-  canvas.addEventListener('webglcontextlost',ev=>{ev.preventDefault();pause();});
-  canvas.addEventListener('webglcontextrestored',()=>{painter=new RiderDescent(canvas,scenes);if(run)painter.render(run,0);});
   canvas.oncontextmenu=e=>e.preventDefault();
   canvas.onpointerdown=e=>{
     if(press||page!=='play'||e.button>0)return;
@@ -3849,7 +3990,10 @@ root.RiderDescent=Descent;
   window.addEventListener('blur',pause);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
   window.addEventListener('resize',()=>{
-    if(run&&painter){painter.resize();painter.render(run,0);}
+    if(page==='loading')return;
+    if(run&&painter){
+      try{painter.resize();painter.render(run,0);}catch(error){graphicsFailure(error);}
+    }
     else if(!panel.open)reveal(false);
   });
 })();
