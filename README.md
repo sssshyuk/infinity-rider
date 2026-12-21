@@ -1,4 +1,4 @@
-# 무한 라이더 3D · Infinity Rider
+# GRAVITY SHIFT
 
 [바로 플레이](https://sssshyuk.github.io/infinity-rider/)　·　[오프라인 실행본과 개발 소스](https://sssshyuk.github.io/infinity-rider/source.html)
 
