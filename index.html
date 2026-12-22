@@ -2183,13 +2183,13 @@ root.RiderMesh={X,Y,Z,I,col,add,sub,mul,mix,shift,cross,dot,norm,clamp,seed,Fram
 
 </script>
 <script>
-/* GRAVITY SHIFT 3.0. The ocean is parameterized in track metres. The first
+/* GRAVITY SHIFT. The ocean is parameterized in track metres. The first
    4.6 metres either side of the line use the same coordinate system as the
    board and the gates. Beyond that, the wave can fold over itself. */
 (function(root){
 'use strict';
 const {sin,cos,abs,PI,min,max,floor,sqrt}=Math;
-const {norm,sub,add,mul,cross,clamp,seed,Mesh,Frame}=RiderMesh;
+const {clamp,seed,Mesh,Frame}=RiderMesh;
 const edge=4.6;
 // A continuous, repeating set of breaks in the 1 km stretch.
 const phase=d=>d*PI/500;
@@ -2201,8 +2201,55 @@ function energy(d){
  const a=phase(d);
  return clamp(.54+.37*cos(a*6-.88)+.135*sin(a*11+1.3)+.048*sin(a*19));
 }
+// A travelling swell steepens, pitches over and spills. Its front travels
+// diagonally along the reef. The trough and falling foam lag behind the lip.
+// Distances are in metres. The simulation clock also stops these waves on pause.
+function breaker(d,t,open,base){
+ const a=phase(d);
+ const beat=1.49*t+3*a-1.38+.30*sin(8*a-.78*t)+.14*sin(16*a+1.1*t);
+ const strength=.35+.65*energy(d-4.8*t);
+ const lift=cos(beat+.82),roll=.5+.5*cos(beat);
+ const drop=(.5+.5*cos(beat-1.57))**3;
+ const burst=(.5+.5*cos(beat-2.08))**4;
+ const slope=open?.36:.135;
+ const span=1.43+.67*strength+(1.32+.73*strength)*roll+.072*sin(.43*d-2.3*t);
+ return {d,t,base,slope,strength,roll,drop,burst,
+  arc:span-slope,radius:3.12+1.74*strength+.47*lift+.13*sin(.17*d-1.61*t),
+  reach:(open?1.92:1.13)*strength*roll,
+  spray:.28+.3*roll+.64*drop,
+  foamLine:.83-.65*(.5+.5*sin(beat-1.96)),
+  chop:.129*sin(.86*d-2.86*t)+.068*sin(1.76*d+3.44*t),
+  fray:.13*sin(1.5*d-3.96*t)+.073*sin(2.78*d+4.17*t)};
+}
+// Use one cross section for the surface, the tip and detached droplets.
+// u=0 is the fixed edge of the course, u=1 the lip, u>1 the back of the wave.
+function foldPoint(w,u,out,i){
+ const v=min(1,u),tip=clamp((v-.61)/.39),k=tip*tip;
+ const angle=w.slope+v*w.arc+.052*sin(v*PI)*w.drop;
+ const noise=w.chop+.089*sin(1.24*w.d-v*10.6+3.78*w.t)+.039*cos(2.32*w.d+v*7-2.71*w.t);
+ const radius=w.radius+noise*v*v;
+ let x=edge+radius*(sin(angle)-sin(w.slope))-w.reach*k;
+ let y=radius*(cos(w.slope)-cos(angle))+k*w.fray;
+ // Throw the lip out, then let it fall on the seaward side of the course.
+ // Leave space underneath the barrel for a jump or a gate.
+ const free=clamp((x-2.55)/2.9);
+ y-=k*w.drop*(.98+2.66*free*free*(3-2*free));
+ y+=w.base;
+ if(u>1){
+  const back=(u-1)*.5;
+  x+=back*(17+2*sin(w.d*.11-w.t*.83));
+  y=y*(1-back*back)+(1.8+w.strength*3.7)*sin(back*PI)+(.78+noise)*back;
+ }
+ out[i]=x;out[i+1]=y;out[i+2]=w.d;
+}
+function openSea(x,d,t){
+ if(x>=-3)return 0;
+ const fade=clamp((-x-3)/9),motion=clamp((-x-edge)/3);
+ const still=.47*sin(d*.28+x*.41)+.29*cos(.61*x-.24*d)+.2*sin(x*1.02+d*.12);
+ return fade*((1-motion)*still+motion*(.53*sin(.28*d+.41*x+1.71*t)+.31*cos(.61*x-.24*d+1.96*t)+.22*sin(1.02*x+.12*d+2.84*t)));
+}
 class Reef {
- constructor(open){this.open=open;}
+ constructor(open,time){this.open=open;this.time=time;}
  at(d){
   const pitch=Math.atan((swell(d-.3)-swell(d+.3))/.6);
   const bank=this.open?.115+.087*sin(phase(d)*8):.036;
@@ -2212,72 +2259,113 @@ class Reef {
  lip(x,d){
   const cut=min(edge,max(0,x));
   const curl=(this.open?.045:.011)*cut*cut*(.67+.33*energy(d));
-  const sea=clamp((-x-3)/9);
-  return curl+sea*(.47*sin(d*.28+x*.41)+.29*cos(.61*x-.24*d)+.2*sin(x*1.02+d*.12))+
+  return curl+openSea(x,d,this.time)+
     .038*sin(.54*d+x*.77)+.039*cos(x*.61-d*.22);
  }
  point(d,x,h=0){
   const p=this.at(d);
   return [x,p.p[1]+p.bank*max(-5,x)+this.lip(x,d)+h,d];
  }
- // A sloping base flows into the vertical face and then an overhang.
- // The reverse face closes behind the lip, including at low tide.
- fold(d,u){
-  const base=this.point(d,edge),force=energy(d);
-  const r=3.0+2.35*force+.24*sin(.16*d+.4);
-  const slope=this.open?.36:.135;
-  const angle=slope+min(u,1)*(.92+force*2.8+.12*cos(.41*d));
-  const noise=.18*sin(.76*d+u*2)+.082*sin(1.33*d-u*11)+.044*cos(2.51*d+u*7);
-  const radius=r+noise*min(1,u*u*2.6);
-  const tip=clamp((u-.72)*3.6);
-  let x=edge+radius*(sin(angle)-sin(slope))-(this.open?2.15:1.24)*force*tip*tip;
-  let y=base[1]+radius*(cos(slope)-cos(angle))+tip*(.21*sin(d*1.48)+.14*sin(d*3.91));
-  if(u>1){
-   const k=(u-1)*.5;
-   x+=k*(17+2*sin(d*.11));y=y*(1-k*k)+(1.65+force*4.05)*sin(k*PI)+.75*k+noise*k;
-  }
-  return [x,y,d];
+ fold(d,u,t=this.time){
+  const p=[];
+  foldPoint(breaker(d,t,this.open,this.point(d,edge)[1]),u,p,0);
+  return p;
+ }
+ // Sample at the moment of release. Spray keeps its trajectory even as
+ // the crest beneath it curls away.
+ spindrift(d,t){
+  const section=breaker(d,t,this.open,this.point(d,edge)[1]),p=[];
+  foldPoint(section,1,p,0);
+  return {p,spray:section.spray};
+ }
+ whitewater(d){
+  const section=breaker(d,this.time,this.open,this.point(d,edge)[1]),p=[];
+  foldPoint(section,.12+.06*sin(d*1.53+this.time*2.1),p,0);
+  return {p,burst:section.burst};
  }
 }
-const surf=new Reef(true),race=new Reef(false);
-function project(s){
- // This proxy is exclusively a render view. No game or replay state changes.
+function project(s,reduced=false){
  const view=Object.create(s);
- view.mountain=s.hell?race:surf;
+ view.mountain=new Reef(!s.hell,s.time*(reduced?.42:1));
  return view;
 }
-function water(c,m,chunk,lite,far){
- const g=new Mesh(lite),start=chunk*28;
- const step=lite?2:far?2:1, segments=lite?10:far?13:24;
+// Fixed topology, shared vertices and one ring of extra samples at each
+// end for matching normals. Adjacent 28 m strips use the same real-world
+// sample spacing, including across the near/far transition.
+function water(c,m,chunk,lite){
+ const step=lite?2:1,rows=28/step+1,segments=lite?12:25;
  const cols=lite?[-98,-49,-28,-18,-12,-8,-6,-4,-2,0,2,3.5,edge]:
  [-140,-90,-65,-46,-37,-30,-25,-21,-18,-15,-13,-11,-9,-7.5,-6,-5,-4,-3,-2,-1,0,1,2,3,4,edge];
- const base=cols.length-1;
- const row=d=>{
-  const line=cols.map(x=>[m.point(d,x),[x,d,0]]);
-  for(let i=1;i<=segments+4;i++){
-   const u=i>segments?1+(i-segments)*.5:i/segments;
-   const p=m.fold(d,u);
-   line.push([p,[edge+16.5*u,d,u<=1?u:2-u]]);
+ const width=cols.length+segments+6,stride=width*10;
+ const grid=new Float32Array((rows+2)*stride);
+ const indices=new Uint16Array((rows-1)*(width-1)*6);
+ const g=new Mesh(lite,lite?indices.length*10:0);
+ const bases=new Float64Array(rows+2),offsets=new Float32Array((rows+2)*cols.length);
+ const start=chunk*28;
+ let n=0;
+ for(let j=0;j<rows-1;j++)for(let i=0;i<width-1;i++){
+  const a=j*width+i,b=a+width;
+  indices[n++]=a;indices[n++]=b;indices[n++]=b+1;
+  indices[n++]=a;indices[n++]=b+1;indices[n++]=a+1;
+ }
+ // Only the outer water and breaking face move. The riding strip always
+ // uses the same surface as the rider, dog, pickups and gates.
+ for(let row=0;row<rows+2;row++){
+  const d=start+(row-1)*step;
+  for(let j=0;j<width;j++){
+   const k=row*stride+j*10;
+   if(j<cols.length){
+    const x=cols[j],y=m.point(d,x)[1];
+    grid[k]=grid[k+6]=x;grid[k+1]=y;grid[k+2]=d;
+    offsets[row*cols.length+j]=y-openSea(x,d,m.time);
+    if(x===edge)bases[row]=y;
+   }else{
+    const index=j-cols.length+1;
+    const u=index<=segments?index/segments:1+(index-segments)/3;
+    grid[k+6]=edge+16.5*u;
+   }
+   grid[k+7]=d;grid[k+9]=7;
   }
-  return line;
- };
- let prev,now=row(start),last=row(start-step);
- for(let d=start;d<=start+28;d+=step){
-  const next=row(d+step);
-  for(let j=0;j<now.length;j++){
-   const v=now[j];
-   const across=sub(now[min(now.length-1,j+1)][0],now[max(0,j-1)][0]);
-   const front=sub(next[j][0],last[j][0]);
-   v.push(norm(cross(front,across)));
-  }
-  if(prev){
-   for(let i=1;i<now.length;i++){
-    const a=prev[i-1],b=now[i-1],q=now[i],r=prev[i];
-    for(const v of [a,b,q,a,q,r])g.vertex(v[0],v[2],v[1],7);
+ }
+ if(!lite){g.data=grid.subarray(stride,(rows+1)*stride);g.indices=indices;}
+ g.length=g.data.length;
+ g.updateWater=function(reef){
+  const t=reef.time;
+  if(this.waterTime===t)return;
+  this.waterTime=t;
+  for(let row=0;row<rows+2;row++){
+   const d=start+(row-1)*step,w=breaker(d,t,reef.open,bases[row]);
+   for(let j=0;j<cols.length&&cols[j]<-edge;j++)
+    grid[row*stride+j*10+1]=offsets[row*cols.length+j]+openSea(cols[j],d,t);
+   for(let j=1;j<=segments+6;j++){
+    const u=j<=segments?j/segments:1+(j-segments)/3;
+    const k=row*stride+(cols.length-1+j)*10;
+    foldPoint(w,u,grid,k);
+    // Aerated water runs down the face after the crest folds over.
+    const band=clamp(1-abs(u-w.foamLine-w.chop*.27)/.21);
+    const wash=band*band*w.burst;
+    const face=u<=1?u:2-u;
+    grid[k+8]=face+.115*w.drop*max(0,face)+wash*(1.1-face);
    }
   }
-  last=now;prev=now;now=next;
- }
+  for(let r=1;r<=rows;r++)for(let j=0;j<width;j++){
+   const i=r*stride+j*10,left=j?i-10:i,right=j<width-1?i+10:i;
+   const dx=grid[right]-grid[left],dy=grid[right+1]-grid[left+1];
+   const fx=grid[i+stride]-grid[i-stride],fy=grid[i+stride+1]-grid[i-stride+1];
+   const nx=-2*step*dy,ny=2*step*dx,nz=fx*dy-fy*dx;
+   const inv=1/(sqrt(nx*nx+ny*ny+nz*nz)||1);
+   grid[i+3]=nx*inv;grid[i+4]=ny*inv;grid[i+5]=nz*inv;
+  }
+  if(lite){
+   // The software rasterizer reads consecutive triangles.
+   for(let j=0,k=0;j<indices.length;j++){
+    const src=stride+indices[j]*10;
+    for(let i=0;i<10;i++)this.data[k++]=grid[src+i];
+   }
+  }
+  this.dirty=true;
+ };
+ g.updateWater(m);
  return g;
 }
 // Signed slopes and crest ridges, with periodic boundary conditions. One map
@@ -2376,14 +2464,41 @@ function particles(g,s,cam,turn,trail,reduced){
  const key=s.course.key,m=s.mountain,t=s.time;
  const wet=cam.ocean,flakes=key==='alps'||key==='ice',cinders=fire.has(key),city=rain.has(key),glitter=magic.has(key);
  const color=profiles[key].dust,lite=g.lite;
+ // Emit at a fixed spacing on the reef, not in camera coordinates. Sample
+ // the curved lip at launch time and integrate wind and gravity analytically.
  if(wet){
-  // Spindrift follows the moving lip instead of following the camera.
-  const step=lite?2:1;
-  for(let i=floor((s.local-7)/step);i<floor((s.local+68)/step);i++){
-   const z=i*step,u=(t*.79+i*.4536)%1,a=u<0?u+1:u;
-   const p=m.fold(z+.74*a,1);
-   p[0]-=a*(1.03+.44*sin(i*3.8));p[1]+=.3+a*(1.43-1.38*a);
-   halo(g,cam,p,1.86+a,1.4+a*.74,0xcfeef6,(1-a)*.65,41,.41);
+  const spacing=lite?1.8:.75,clock=m.time;
+  const first=floor((s.local-6)/spacing),last=floor((s.local+(lite?43:74))/spacing);
+  for(let i=last;i>=first;i--){
+   const d=spacing*(i+.23*sin(i*13.7)),ahead=d-s.local;
+   const range=clamp((ahead+5.4)/5.6)*clamp(((lite?43:74)-ahead)/15);
+   if(range<=0)continue;
+   const life=.71+.135*sin(i*2.51);
+   const cycle=clock/life+i*.618034,a=cycle-floor(cycle),age=life*a;
+   const {p,spray}=m.spindrift(d,clock-age);
+   const wind=1.79+.77*sin(i*5.37),rise=1.89+.96*cos(i*3.21);
+   const power=range*spray*(reduced?.44:1);
+   const fade=clamp(11*a)*(1-a);
+   const plume=[p[0]-wind*age-.61*age*age,p[1]+rise*age-4.905*age*age,p[2]+age*(1.3+.45*sin(i))];
+   const r=.32+.87*a+.18*spray;
+   halo(g,cam,plume,r*1.15,r,0xdcf6fb,power*fade*.79,41,.45-a);
+   if(!lite&&!reduced&&ahead<35){
+    // Small individual beads follow faster, shorter arcs in front of the mist.
+    for(let j=0;j<3;j++){
+     const k=i*7.62+j*2.41,v=2.4+1.17*sin(k);
+     const drop=[p[0]-(wind+.62+.75*cos(k))*age,p[1]+v*age-4.905*age*age,p[2]+.22*j+age*(1.68+sin(k))];
+     const size=.024+.013*cos(k*4);
+     halo(g,cam,drop,size,size*(1.7+2*abs(a-.45)),0xebffff,power*fade*1.78,41,.91-2.32*a);
+    }
+   }
+   // Whitewater at the foot of the face follows the passing break.
+   if(ahead<46){
+    const {p:foot,burst}=m.whitewater(d);
+    const froth=burst*range*(.69+.31*sin(i*4.26+clock*3.8))*clamp((46-ahead)/9);
+    if(froth<.01)continue;
+    foot[0]-=.71+.61*burst;foot[1]+=.38+.21*sin(i*1.4+clock*5);
+    halo(g,cam,foot,.68+froth*.65,.43+froth*.47,0xb5e0eb,froth*(reduced?.15:.34),41,.33);
+   }
   }
  }
  // Spray mist travels along the board's actual past path. Carves produce
@@ -3632,9 +3747,10 @@ vec3 seaSurface(vec3 normal,vec3 V,float depth){
  float wall=smoothstep(.07,.6,base.z);
  float u=base.z;
  float time=clock;
- vec2 wav=vec2(base.x,base.y);
+ // Water climbs the face and breaks into streaks carried back down it.
+ vec2 wav=base.xy+vec2(-1.72,.47)*time;
  vec2 drift=vec2(time*.041,time*.017);
- vec4 a=texture(spectrum,wav*vec2(.044,.062)+drift);
+ vec4 a=texture(spectrum,base.xy*vec2(.044,.062)+drift);
  vec4 b=texture(spectrum,mat2(.87,-.53,.53,.87)*wav*vec2(.138,.183)+drift.yx*2.24);
  vec4 c=texture(spectrum,wav*vec2(.46,.68)+vec2(time*-.032,time*.083)+a.rg*.009);
  vec4 e=texture(spectrum,wav*vec2(.93,1.36)+drift-.012*b.rg);
@@ -3664,10 +3780,12 @@ vec3 seaSurface(vec3 normal,vec3 V,float depth){
  float vis=visibility(normal);
  rgb=rgb*(.59+.41*vis)+vec3(1.,.81,.55)*sparkle*vis;
  // Reflected glitter and streaks move along the face towards the lip.
- float torn=texture(spectrum,vec2(wav.x*.33+time*.38,wav.y*.082+.07*a.b)).b;
+ float torn=texture(spectrum,vec2(base.x*.33+time*.68,base.y*.082+.08*a.b)).b;
+ float spill=texture(spectrum,vec2(base.x*.123+time*.41,base.y*.37+.14*b.b)).b;
  float lace=smoothstep(.59,.85,c.a*.24+c.b*.37+e.b*.19+b.b*.2);
- float ridge=smoothstep(.78,.98,base.z+(body-.51)*.45+.135*(torn-.5));
- float froth=ridge*(.72+.43*e.b)+pow(wall,2.)*lace*.43;
+ float ridge=smoothstep(.75,.99,base.z+(body-.51)*.36+.29*(spill-.5)+.19*(torn-.5));
+ float froth=ridge*(.70+.46*e.b)+wall*wall*lace*.46;
+ froth+=smoothstep(.41,.87,base.z)*smoothstep(.48,.77,spill+.17*(c.b-.5))*.54;
  froth+=smoothstep(.65,.85,(a.b*.45+b.b*.35+c.b*.2))*(.22+e.a)*.39;
  float wake=contact.z-world.z;
  float lane=world.x-contact.x+carving*wake*.34;
@@ -4090,7 +4208,10 @@ class GPU{
   }
   throw Error('Empty WebGL frame');
  }
- clear(mesh){if(mesh.buffer){this.gl.deleteBuffer(mesh.buffer);mesh.buffer=null;}}
+ clear(mesh){
+  if(mesh.buffer){this.gl.deleteBuffer(mesh.buffer);mesh.buffer=null;}
+  if(mesh.elements){this.gl.deleteBuffer(mesh.elements);mesh.elements=null;}
+ }
  render(cam,pieces,moving){
   const gl=this.gl,T=gl.TEXTURE_2D;
   if(gl.isContextLost()||!gl.drawingBufferWidth||!gl.drawingBufferHeight)throw Error('WebGL context unavailable');
@@ -4113,14 +4234,26 @@ class GPU{
    const init=!g.buffer;
    if(init)g.buffer=gl.createBuffer();
    gl.bindBuffer(gl.ARRAY_BUFFER,g.buffer);
-   if(init||g===moving&&depth)gl.bufferData(gl.ARRAY_BUFFER,g.data.subarray(0,g.length),g===moving?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+   if(g.indices){
+    // The depth and colour passes share the same animated ocean vertices.
+    if(init)g.elements=gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,g.elements);
+    if(init){
+     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,g.indices,gl.STATIC_DRAW);
+     gl.bufferData(gl.ARRAY_BUFFER,g.data,gl.DYNAMIC_DRAW);
+    }else if(g.dirty)gl.bufferSubData(gl.ARRAY_BUFFER,0,g.data);
+    g.dirty=false;
+   }else if(init||g===moving&&depth){
+    gl.bufferData(gl.ARRAY_BUFFER,g.data.subarray(0,g.length),g===moving?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+   }
    gl.vertexAttribPointer(0,3,gl.FLOAT,false,40,0);
    gl.vertexAttribPointer(2,4,gl.FLOAT,false,40,24);
    if(!depth){
     gl.vertexAttribPointer(1,3,gl.FLOAT,false,40,12);
    }
    const end=g.opaque??g.length;
-   if(glow)gl.drawArrays(gl.TRIANGLES,end/10,(g.length-end)/10);
+   if(g.indices)gl.drawElements(gl.TRIANGLES,g.indices.length,gl.UNSIGNED_SHORT,0);
+   else if(glow)gl.drawArrays(gl.TRIANGLES,end/10,(g.length-end)/10);
    else gl.drawArrays(gl.TRIANGLES,0,end/10);
   };
   // The basis vectors are rows, WebGL stores matrix columns.
@@ -4351,7 +4484,7 @@ class Software{
         if(water){
          // Perspective-correct slope lookup and a travelling wake, even on
          // devices where the shader pipeline cannot be initialized.
-         const j=(((x*19.4+drift)&255)+(((y*22-drift)&255)<<8))*4;
+         const j=(((x*19.4-2.46*drift)&255)+(((y*22-drift)&255)<<8))*4;
          const l=(((x*53.4-drift)&255)+(((y*51+drift)&255)<<8))*4;
          const body=(ocean[j+2]+ocean[l+2]*.46)/372;
          const crest=v[i+8]*A+v[i+18]*B+v[i+28]*C;
@@ -4785,7 +4918,7 @@ class Descent{
   this.draw(s,dt);
  }
  draw(s,dt){
-  if(s.course.key==='beach')s=RiderSwell.project(s);
+  if(s.course.key==='beach')s=RiderSwell.project(s,this.reduced);
   this.surge=max(0,this.surge-dt);
   if(this.course!==s.course.id||s.local<this.last-5){
    for(const g of this.chunks.values())this.renderer.clear(g);
@@ -4805,12 +4938,13 @@ class Descent{
   const pieces=[];
   for(let n=lo;n<=hi;n++){
    let g=this.chunks.get(n);
-   const far=n*28-s.local>71;
+   const far=s.course.key!=='beach'&&n*28-s.local>71;
    if(!g||g.far&&!far){
     if(g)this.renderer.clear(g);
     g=RiderRange.terrain(s.course,s.mountain,n,this.lite,far);g.far=far;
     this.chunks.set(n,g);
    }
+   if(g.updateWater)g.updateWater(s.mountain);
    g.closest=n*28-s.local;pieces.push(g);
   }
   const cam=this.camera(s,dt),g=this.moving;
