@@ -1834,7 +1834,10 @@ class Freeride{
   this.mount=mount;this.mountInfo=mounts[mount];
   s.mountain=park(s.start);s.speed=17;s.armor=s.shield=false;
   if(mount!=='drone')s.dog=null;
-  this.edge=this.heading=this.bank=this.tilt=this.lift=this.flash=this.slow=0;
+  this.edge=this.heading=this.lift=this.flash=this.slow=0;
+  const m=s.mountain;
+  this.tilt=-Math.atan((m.point(.35,0)[1]-m.point(-.35,0)[1])/.7);
+  this.bank=Math.atan((m.point(0,.32)[1]-m.point(0,-.32)[1])/.64);
   this.air=this.high=this.longest=0;
   this.rail=0;this.slide=0;this.camera=0;this.side=1;this.label='';this.power=false;
  }
@@ -1870,7 +1873,8 @@ class Freeride{
  step(s,delta){
   if(delta<=0)return;
   this.slow=max(0,this.slow-delta);
-  const dt=delta*(1-.44*smooth(this.slow/.46));
+  const slow=smooth((1.15-this.slow)/.24)*smooth(this.slow/.55);
+  const dt=delta*(1-.21*slow);
   s.time+=dt;s.cooldown=max(0,s.cooldown-delta);
   this.flash=max(0,this.flash-dt);this.lift=max(0,this.lift-dt);
   s.impact=max(0,s.impact-dt*2.75);
@@ -1952,9 +1956,10 @@ class Freeride{
    const dog=s.dog;
    dog.phase+=dt*(4+s.speed*.22);
    const width=1.48+.16*this.air;
+   dog.heading=(dog.heading||0)+(this.heading-(dog.heading||0))*(1-exp(-dt*11));
    const lag=.79+.19*sin(s.time*3)+this.air*(this.side*1.33-.67);
-   dog.x=s.x+width*Math.cos(this.heading)-lag*sin(this.heading);
-   dog.lag=lag*Math.cos(this.heading)+width*sin(this.heading);
+   dog.x=s.x+width*Math.cos(dog.heading)-lag*sin(dog.heading);
+   dog.lag=lag*Math.cos(dog.heading)+width*sin(dog.heading);
    dog.vx=s.vx;
    dog.hop=max(0,ground+s.y+this.rail-m.point(s.dist-dog.lag,dog.x)[1]+dog.lag*Math.tan(this.tilt));
   }
@@ -2158,6 +2163,7 @@ if(typeof module!=='undefined')module.exports=api;
       else {st.chain++;st.best=Math.max(st.best,st.chain);st.window=INTERVAL;}
     }
     teleport(length){
+      this.warp={length,index:this.index,start:this.time,duration:.63};
       this.drop+=this.mountain.at(this.local).p[1]-this.mountain.at(this.local+length).p[1];
       this.dist+=length; this.local+=length; this.protect(1.7);
       this.objects=this.objects.filter(o=>o.z>this.local);
@@ -2361,7 +2367,11 @@ if(typeof module!=='undefined')module.exports=api;
         const curvature=t>0?clamp(v*(Math.sin(end.pitch)-Math.sin(start.pitch))/t,-11,10):0;
         this.vy-=t*(g*Math.cos(this.slope)-curvature);if(id===11)this.vy=Math.max(-4.2,this.vy);
         this.y+=this.vy*t;
-        if(b.flight&&this.vy<0){this.y=3.35+.16*Math.sin(this.time*5);this.vy=0;}
+        if(b.flight&&this.vy<0){
+          const target=3.35+.16*Math.sin(this.time*5);
+          this.y+=clamp((target-this.y)*(1-Math.exp(-9*t)),-11*t,11*t);
+          this.vy=0;
+        }
         if(this.y<=0){
           this.impact=clamp(-this.vy/16,.18,1);this.y=0;this.vy=0;this.spin=0;this.extra=false;
           this.emit('land');
@@ -3814,12 +3824,12 @@ function athlete(mesh,s,turn){
  const take=clamp(s.y*1.8),grab=action.grab,animal=!free&&[10,11,15].includes(id);
  const ocean=s.course.key==='beach',carve=abs(turn);
  const tuck=clamp(free?.102+.38*carve+.69*s.charge+.16*take+.73*grab+.72*s.impact+(s.braking?.26:0):(ocean?.075+.19*carve:.105*carve)+s.charge*.82+take*.44+sin(PI*action.tr)*.35+grab*.6+s.impact*.8+(s.braking?.26:0));
- const ground=park&&s.y?surface(s.mountain,s.local,s.x,0,true).pitch(park.tilt).roll(park.bank):surface(s.mountain,s.local,s.x);
+ const ground=park?surface(s.mountain,s.local,s.x,0,true).pitch(park.tilt).roll(park.bank):surface(s.mountain,s.local,s.x);
  if(park?.mount==='broom')return witch(mesh,s,ground,action,turn);
  const rideHeight=free?.107+.044*abs(turn):special?mount.height+(seated||skate?0:.039*sin(4.2*t)):pilot?.47+.038*sin(t*4.7)-.057*s.impact:.069;
  let base=ground.move(0,rideHeight+(buff.grind?.24:0)+(buff.wall?.65:0),0);
  base.p[1]+=s.y+(park?.rail||0);
- const yaw=free?free.heading+free.slide*1.13+.37+.092*sin(t*1.3)+.59*grab+(s.braking&&!s.y?.85:0):park?park.heading+.31*park.slide:pilot?-.064+.46*turn:(ocean?.11:.42)+turn*(ocean?.66:.48)+(s.braking?.85:0)+.09*sin(t*1.9);
+ const yaw=free?free.heading+free.slide*1.13+.37+.092*sin(t*1.3)+.59*grab+.85*(park.brake??0):park?park.heading+.31*park.slide:pilot?-.064+.46*turn:(ocean?.11:.42)+turn*(ocean?.66:.48)+(s.braking?.85:0)+.09*sin(t*1.9);
  const pivot=seated?.13:.80;
  base=base.move(0,pivot,0).yaw(action.yaw).pitch(action.pitch).roll(action.roll-(free?.72:.45)*grab).move(0,-pivot,0);
  const board=base.yaw(yaw).roll(-turn*(pilot?.145:free?.43:seated?.52:skate?.12:.31)).pitch(.105*take*sin(t*4)+.26*grab);
@@ -6065,7 +6075,7 @@ class Descent{
   this.view.dataset.mode=this.lite?'CPU 3D':'WebGL 2';
   this.chunks.clear();
   this.moving=new Mesh(this.lite,550000);
-  this.dynamic=1;this.cost=0;this.frames=0;
+  this.dynamic=1;this.cost=0;this.frames=0;this.slowFrames=0;this.fastFrames=0;
   this.resize();
  }
  useSoftware(){
@@ -6086,7 +6096,7 @@ class Descent{
  }
  reset(){
   if(!this.lite)this.renderer.inspect=true;
-  this.orbit=0;this.turn=0;this.lag=0;this.burst=0;this.spray=[];this.spark=0;this.trace=[];
+  this.followers={};this.previous=null;this.actionTime=0;this.turn=0;this.lag=0;this.burst=0;this.spray=[];this.spark=0;this.trace=[];
   this.wake=[];this.surge=0;this.jets=[];this.boostLens=0;this.last=0;this.cameraY=0;this.kick=0;this.course=-1;this.view.style.filter='';
  }
  resize(){
@@ -6103,8 +6113,62 @@ class Descent{
   if(key==='accelerate')this.surge=.59;
   if(key==='portal')this.kick=.3;
   if(key==='coin')this.spark=.14;
-  if(['land','jump','skill','boost','rotation','ultimate','slam'].includes(key))this.burst=key==='slam'?.48:.19;
+  if(['land','jump','skill','boost','rotation','ultimate','slam'].includes(key)){
+   this.burst=key==='slam'?.48:.19;this.actionTime=.42;
+  }
   if(key==='slam')this.kick=.19;
+ }
+ // Exact critically damped response to a step. Speed limits are in units
+ // per second. A paused redraw (including renderer changes) consumes no time.
+ follow(key,target,dt,rate,limit=Infinity){
+  const spring=this.followers[key]??={value:target,v:0};
+  if(!dt)return spring.value;
+  const x=spring.value-target,b=spring.v+rate*x,decay=exp(-rate*dt);
+  const step=(x+b*dt)*decay-x;
+  spring.v=clamp((spring.v-rate*b*dt)*decay,-limit,limit);
+  spring.value+=clamp(step,-limit*dt,limit*dt);
+  return spring.value;
+ }
+ // Sample continuous motion between two completed physics steps. Timers,
+ // score, collision and input all stay on the original 90 Hz clock.
+ remember(s){
+  const p=this.previous??={};
+  p.index=s.index;p.local=s.local;p.dist=s.dist;p.x=s.x;p.y=s.y;
+  p.time=s.time;p.spin=s.spin;p.move=s.style.current;p.rail=s.free?.rail;
+  if(s.dog){p.dogX=s.dog.x;p.hop=s.dog.hop;p.lag=s.dog.lag;}
+ }
+ riderFrame(s,dt,alpha=1){
+  const frame=Object.create(s),p=this.previous;
+  const warp=s.warp;
+  if(warp&&s.index===warp.index&&s.time-warp.start<warp.duration){
+   // Blink resolves immediately in the simulation. Carry the entire view
+   // along the skipped section before the invulnerability window ends.
+   const u=clamp((s.time-warp.start)/warp.duration);
+   const offset=warp.length*(1-u*u*(3-2*u));
+   frame.local-=offset;frame.dist-=offset;
+  }else if(p&&p.index===s.index&&!s.over&&alpha<1){
+   const blend=(before,after)=>before+(after-before)*alpha;
+   frame.local=blend(p.local,s.local);frame.dist=blend(p.dist,s.dist);
+   frame.time=blend(p.time,s.time);frame.x=blend(p.x,s.x);frame.y=blend(p.y,s.y);
+   if(p.move===s.style.current)frame.spin=blend(p.spin,s.spin);
+   if(s.dog){
+    frame.dog=Object.create(s.dog);
+    frame.dog.x=blend(p.dogX,s.dog.x);frame.dog.lag=blend(p.lag,s.dog.lag);
+    frame.dog.hop=blend(p.hop,s.dog.hop);
+   }
+   if(s.free){
+    frame.free=Object.create(s.free);
+    frame.free.rail=blend(p.rail,s.free.rail);
+   }
+  }
+  frame.charge=this.follow('load',s.charge,dt,36);
+  frame.impact=this.follow('landing',s.impact,dt,32);
+  if(s.free){
+   if(frame.free===s.free)frame.free=Object.create(s.free);
+   frame.free.heading=this.follow('stance',s.free.heading,dt,23,4.1);
+   frame.free.brake=this.follow('brake',s.braking&&!s.y?1:0,dt,24);
+  }
+  return frame;
  }
  camera(s,dt){
   const m=s.mountain,d=s.local,a=m.at(d),ratio=this.aspect;
@@ -6129,7 +6193,7 @@ class Descent{
   const right=add(mul(axis,cos(roll)),mul(up,sin(roll)));
   const contact=m.point(d,s.x),ground=surface(m,d,s.x);
   const trail=(desert?1.38:ocean?1.32:.11)+(s.dog?.21:0)+4.87+(this.reduced?.33:.47*rush)+min(1.15,s.y*.132)+(s.hell ? .53 : 0);
-  const height=(desert?2.17:ocean?2.45:2.18)+rush*.29+(this.reduced?0:s.impact*(-.23))+(s.hell?(desert?.38:.95):0);
+  const height=(desert?2.17:ocean?2.45:2.18)+rush*.29+(this.reduced?0:this.follow('dip',s.impact,dt,28)*(-.146))+(s.hell?(desert?.38:.95):0);
   let eye=add(add(contact,mul(a.f,-trail)),mul(ground.y,height));
   if(ocean){
     eye=m.point(d-trail,s.x*(s.hell?.73:.61),height);
@@ -6140,7 +6204,7 @@ class Descent{
   const rumble=this.reduced?0:sin(s.time*140)*(.011*rush+this.kick*.23);
   eye=add(eye,mul(axis,-.91*sway+(s.dog?clamp((s.dog.x-s.x)*.18,-.34,.34):0)));
   eye[1]+=rumble+this.cameraY*(s.hell ? .43 : .765)+max(0,this.cameraY-5)*.235;
-  const phi=(ocean?61:56)+(this.reduced?4:11*rush+force*4+(s.buff.dash?5:0)+s.impact*3+5.2*this.boostLens-13*flourish);
+  const phi=this.follow('arcadeLens',(ocean?61:56)+(this.reduced?4:11*rush+force*4+(s.buff.dash?5:0)+s.impact*1.5+5.2*this.boostLens-8*flourish),dt,13,21);
   // The landscape lens is calibrated on the short edge. Swapping W and H
   // leaves the focal length in pixels and every projected object size intact.
   const zoom=this.edgeRatio/Math.tan(phi*PI/360);
@@ -6180,41 +6244,48 @@ class Descent{
   const auto=!this.reduced&&!f.camera;
   const air=clamp(f.air),rush=clamp((s.speed-12)/18);
   const intro=auto?max(0,1-s.time/1.65)**2:0;
-  const high=air*clamp(f.high/8),flow=auto?1:0;
-  const follow=1-exp(-5*dt);
-  const descent=clamp(-s.vy/16);
-  const swing=f.side*flow*air*(.72+high*.78)*(1-.77*descent);
-  const targetOrbit=swing+intro*1.07+flow*.28*this.turn;
-  if(!this.frames&&s.time===0)this.orbit=targetOrbit;
-  this.orbit+=(targetOrbit-this.orbit)*follow;
-  const yaw=a.yaw+f.heading*(this.reduced?.28:.67)+this.orbit;
+  // Once the rider lands, the remaining orbital movement should decay.
+  // Resetting descent velocity to zero must never restart the swing.
+  const airTarget=s.y?air:0;
+  const descent=clamp(-s.vy/16)*airTarget;
+  const swing=f.side*airTarget*(.59+.55*clamp(f.high/8))*(1-.75*descent);
   const offset=clamp(.46*a.pitch+.54*m.at(d+6).pitch,.09,.61);
-  const slope=offset+.24+flow*(.046*air+.49*descent*air-.21*intro-.224*f.lift);
-  const phi=(f.camera?58:61)+rush*5+flow*(f.lift*12-7*air);
-  const broom=f.mount==='broom';
-  const mount=f.mountInfo;
-  const margin=s.dog?.53+.74*(1-this.edgeRatio):broom?.18:f.mount==='board'?0:.29;
-  const distance=margin+(f.camera?3.52:4.24)+rush*.49+air*.87-intro*1.07;
+  const aim=auto?1.03*intro+.22*this.turn+swing:0;
+  const yaw=a.yaw+this.follow('orbit',aim+f.heading*(this.reduced?.28:.62),dt,10,2.35);
+  const slope=offset+.24+(auto?.028*air+.34*descent-.19*intro-.076*f.lift:0);
+  const phi=this.follow('lens',(f.camera?58:61)+rush*5+(auto?3.5*f.lift-3*air:0),dt,13,15);
+  const broom=f.mount==='broom',mount=f.mountInfo;
   const portrait=1-this.edgeRatio;
+  const margin=s.dog?.53+.74*portrait:broom?.18:f.mount==='board'?0:.29;
+  const distance=margin+this.follow('arm',(f.camera?3.52:4.24)+rush*.49+air*.87-intro*1.07,dt,14,2.9);
   const focal=(this.edgeRatio+.27*portrait)/Math.tan(phi*PI/360);
   const height=s.dog?1.01:broom?1.17:mount.seated?mount.height+.29:f.mount==='board'?.73:mount.height+.71;
   const center=add(cam.contact,[0,s.y+f.rail+height-.2*s.charge,0]);
   if(s.dog){
-   center[0]+=.26*(cam.buddy[0]-cam.contact[0]);
-   center[2]+=.26*(cam.buddy[2]-cam.contact[2]);
+   center[0]+=this.follow('buddyX',.26*(cam.buddy[0]-cam.contact[0]),dt,16,1.95);
+   center[2]+=this.follow('buddyZ',.26*(cam.buddy[2]-cam.contact[2]),dt,16,1.95);
   }
-  const radius=cos(slope)*distance;
-  const back=cos(yaw-a.yaw)*radius,side=sin(yaw-a.yaw)*radius;
-  const eye=add(center,[-sin(yaw)*radius,distance*sin(slope),-cos(yaw)*radius]);
-  // Lift the lens over the lip and the outside wall of a turn.
-  eye[1]=max(eye[1],m.point(d-back,x-side)[1]+1.04);
+  // Ease the boom up BEFORE the camera meets a wall. A constrained pitch
+  // keeps the same focal length instead of pushing the camera backward.
+  const back=cos(yaw-a.yaw)*distance,side=sin(yaw-a.yaw)*distance;
+  let desired=slope;
+  for(const look of [0,.075,.15]){
+   const z=d+look*s.speed*cos(f.heading),w=x+look*s.vx;
+   const ground=m.point(z-back*cos(slope),w-side*cos(slope))[1];
+   const h=center[1]+(s.y?look*s.vy:m.point(z,w)[1]-cam.contact[1]);
+   const clearance=Math.asin(clamp((ground+.96-h)/distance,0,.91));
+   desired=max(desired,clearance-.65*look);
+  }
+  const pitch=this.follow('pitch',desired,dt,17,1.47);
+  const radius=cos(pitch)*distance;
+  const eye=add(center,[-sin(yaw)*radius,distance*sin(pitch),-cos(yaw)*radius]);
   const ahead=norm(sub(center,eye)),right=norm(cross(Y,ahead)),up=cross(ahead,right);
-  const lift=(.319-.24*air-.17*intro)*this.edgeRatio/focal;
+  const lift=this.follow('gaze',.319-.20*air-.17*intro,dt,13,.74)*this.edgeRatio/focal;
   const z=norm(add(ahead,mul(up,lift)));
-  const roll=flow*(-.117*this.turn+.061*a.bank+.16*f.side*air);
+  const roll=this.follow('roll',auto?-.105*this.turn+.061*a.bank+.123*f.side*airTarget:0,dt,12,.68);
   const r=add(mul(right,cos(roll)),mul(cross(z,right),sin(roll)));
   Object.assign(cam,{eye,axes:[r,cross(z,r),z],center:[0,-.23*portrait],scale:[focal/this.aspect,focal],
-   motion:this.reduced?0:.7*rush+f.lift,focus:m.point(d+6,x),glow:s.dog?cam.glow:col(broom?0xdd60ff:f.mount==='board'?0xff8a45:s.ride.colors[2])});
+   motion:this.reduced?0:this.follow('motion',.7*rush+.61*f.lift,dt,15),focus:m.point(d+6,x),glow:s.dog?cam.glow:col(broom?0xdd60ff:f.mount==='board'?0xff8a45:s.ride.colors[2])});
   if(cam.alpine){
    const mood=RiderWeather.profiles.dusk;
    Object.assign(cam,{night:1,haze:mood.haze,keyColor:mood.keyColor,fill:mood.fill,mist:mood.mist});
@@ -6433,7 +6504,8 @@ class Descent{
    const w=a.size*3.6;flare(a.p,w,w,a.color,.18);
   }
  }
- render(s,dt){
+ render(s,dt,alpha=1){
+  s=this.riderFrame(s,dt,alpha);
   if(!this.lite){
    try{
     if(this.renderer.lost)throw Error('WebGL context lost');
@@ -6455,12 +6527,21 @@ class Descent{
    this.chunks.clear();this.course=s.course.id;this.wake=[];this.trace=[];this.spray=[];this.jets=[];
    this.last=s.local;this.lag=s.x;this.cameraY=s.y;
   }
-  if(dt>.001&&++this.frames>4){
+  // Resizing a canvas reallocates render targets and forces a GPU readback.
+  // Ignore isolated spikes. Apply a pending change only on a quiet stretch.
+  this.actionTime=max(0,this.actionTime-dt);
+  if(dt>.001){
    this.cost+=dt;
-   if(this.frames===25){
-    const next=this.cost/21>.036?max(.66,this.dynamic-.12):this.cost/21<.019?min(1,this.dynamic+.05):this.dynamic;
-    if(next!==this.dynamic){this.dynamic=next;this.resize();}
+   if(++this.frames===24){
+    const mean=this.cost/this.frames;
+    this.slowFrames=mean>.036?this.slowFrames+1:0;
+    this.fastFrames=mean<.018?this.fastFrames+1:0;
     this.frames=0;this.cost=0;
+   }
+   if(!this.actionTime&&!s.y&&!s.held&&!s.spin&&!s.free?.rail&&!s.free?.lift&&!s.buff.dash&&(this.slowFrames>=1||this.fastFrames>=5)){
+    const next=this.slowFrames?max(.66,this.dynamic-.12):min(1,this.dynamic+.05);
+    if(next!==this.dynamic){this.dynamic=next;this.resize();}
+    this.slowFrames=this.fastFrames=0;
    }
   }
   const lo=floor((s.local-(s.free?64:12))/28),hi=floor((s.local+(this.lite?114:184))/28);
@@ -7597,7 +7678,7 @@ if(typeof module!=='undefined')module.exports=board;
       if(phase<=0&&!run.hell&&!run.free)callout('출발!',.6);
     }else{
       acc+=dt;
-      while(acc>=STEP&&!run.over){run.step(STEP);acc-=STEP;}
+      while(acc>=STEP&&!run.over){painter.remember(run);run.step(STEP);acc-=STEP;}
     }
     updateHUD(run.over);
     renderRide(dt);
@@ -7605,7 +7686,7 @@ if(typeof module!=='undefined')module.exports=board;
     frame=requestAnimationFrame(loop);
   }
   function renderRide(dt){
-    painter.render(run,dt);
+    painter.render(run,dt,acc/STEP);
     if(painter.lite&&!safeMode){
       safeMode=true;
       if(page==='pause')updateGraphicsButton();
