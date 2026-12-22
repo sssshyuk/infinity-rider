@@ -3578,14 +3578,14 @@ layout(location=1) in vec3 aN;
 layout(location=2) in vec4 ink;
 uniform mat3 basis;
 uniform vec3 eye;
-uniform vec2 scale;
+uniform vec2 scale,center;
 out vec3 world;
 out vec3 norm;
 out vec3 base;
 flat out int kind;
 void main(){
  vec3 p=basis*(aP-eye);
- gl_Position=vec4(p.xy*scale,1.00065*p.z-.16005,p.z);
+ gl_Position=vec4(p.xy*scale+center*p.z,1.00065*p.z-.16005,p.z);
  world=aP;norm=aN;base=ink.xyz;kind=int(ink.w+.5);
 }`;
 const frag=`#version 300 es
@@ -3906,14 +3906,14 @@ const skyFrag=`#version 300 es
 precision highp float;
 in vec2 pos;
 uniform mat3 basis;
-uniform vec2 scale;
+uniform vec2 scale,center;
 uniform sampler2D sky;
 uniform vec3 haze;
 uniform float alps,sea,night;
 uniform vec3 sun,keyColor;
 out vec4 pixel;
 void main(){
- vec3 ray=normalize(transpose(basis)*vec3(pos/scale,1.));
+ vec3 ray=normalize(transpose(basis)*vec3((pos-center)/scale,1.));
  float angle=atan(ray.x,ray.z);
  float pitch=asin(clamp(ray.y,-1.,1.));
  vec2 uv=vec2(.5+angle*mix(.373,.327,alps),mix(.255,.363,alps)-pitch*mix(.62,.749,alps));
@@ -3940,7 +3940,7 @@ out vec4 pixel;
 uniform sampler2D scene;
 uniform float motion,night,sea,surge;
 uniform vec3 tint;
-uniform vec2 sol;
+uniform vec2 sol,center;
 void main(){
  vec2 uv=pos*.5+.5;
  vec3 c=texture(scene,uv).rgb;
@@ -3953,7 +3953,7 @@ void main(){
  vec3 delta=abs(n-s)+abs(e-w);
  c=mix(c,(n+s+e+w)*.25,.44*smoothstep(.17,.61,dot(delta,vec3(.299,.587,.114))));
  float r=dot(pos,pos);
- vec2 streak=pos*r*motion*.0083;
+ vec2 streak=(pos-center)*r*motion*.0083;
  if(motion>.04){
   c=mix(c,(texture(scene,uv+streak).rgb+texture(scene,uv-streak).rgb)*.5,clamp(r*.53,0.,.65));
  }
@@ -3976,8 +3976,10 @@ void main(){
  }
  c+=tint*(shafts*.012+shineThrough*.084*exp(-1.8*dot(toSun,toSun)));
  c+=tint*shineThrough*.071*exp(-abs(toSun.y)*72.-abs(toSun.x)*3.);
- c+=vec3(.08,.175,.18)*shineThrough*exp(-126.*dot(pos+.3*sol,pos+.3*sol));
- c+=vec3(.02,.11,.13)*shineThrough*exp(-47.*dot(pos+.78*sol,pos+.78*sol));
+ vec2 flareA=pos-center+.3*(sol-center);
+ vec2 flareB=pos-center+.78*(sol-center);
+ c+=vec3(.08,.175,.18)*shineThrough*exp(-126.*dot(flareA,flareA));
+ c+=vec3(.02,.11,.13)*shineThrough*exp(-47.*dot(flareB,flareB));
  c=mix(c,c*vec3(1.035,1.02,.97)+vec3(.006,.01,.013),sea*.68);
  c+=vec3(.31,.059,.025)*smoothstep(.58,1.4,r)*surge;
  c*=1.-smoothstep(.31,2.,r)*.198;
@@ -4141,12 +4143,12 @@ class GPU{
   u=use(this.sky);
   gl.uniform1f(u('sea'),+cam.ocean);gl.uniform1f(u('night'),cam.night);
   gl.uniform3fv(u('keyColor'),cam.keyColor);gl.uniform3fv(u('sun'),cam.sun);
-  gl.uniformMatrix3fv(u('basis'),false,base);gl.uniform2fv(u('scale'),cam.scale);gl.uniform3fv(u('haze'),cam.haze);
+  gl.uniformMatrix3fv(u('basis'),false,base);gl.uniform2fv(u('scale'),cam.scale);gl.uniform2fv(u('center'),cam.center);gl.uniform3fv(u('haze'),cam.haze);
   gl.uniform1f(u('alps'),cam.panorama?1:0);gl.uniform1i(u('sky'),0);
   gl.drawArrays(gl.TRIANGLES,0,3);
   gl.enable(gl.DEPTH_TEST);gl.enableVertexAttribArray(1);gl.enableVertexAttribArray(2);
   u=use(this.main);gl.uniformMatrix3fv(u('basis'),false,base);gl.uniformMatrix3fv(u('light'),false,light);
-  gl.uniform2fv(u('scale'),cam.scale);
+  gl.uniform2fv(u('scale'),cam.scale);gl.uniform2fv(u('center'),cam.center);
   for(const key of ['focus','eye','sun','haze','contact'])gl.uniform3fv(u(key),cam[key]);
   for(const key of ['clock','mist','night','carving','jump'])gl.uniform1f(u(key),cam[key]);
   gl.uniform1f(u('shadeStep'),.68/this.size);
@@ -4169,7 +4171,8 @@ class GPU{
   gl.generateMipmap(T);
   u=use(this.finish);gl.uniform1i(u('scene'),0);
   const dir=cam.axes.map(v=>RiderMesh.dot(v,cam.sun));
-  gl.uniform2fv(u('sol'),cam.scale.map((k,i)=>dir[2]>.035?dir[i]*k/dir[2]:5));
+  gl.uniform2fv(u('center'),cam.center);
+  gl.uniform2fv(u('sol'),cam.scale.map((k,i)=>dir[2]>.035?dir[i]*k/dir[2]+cam.center[i]:5));
   gl.uniform3fv(u('tint'),cam.keyColor);gl.uniform1f(u('sea'),+cam.ocean);gl.uniform1f(u('surge'),cam.illum);
   gl.uniform1f(u('motion'),cam.motion);gl.uniform1f(u('night'),cam.night);
   gl.drawArrays(gl.TRIANGLES,0,3);
@@ -4214,7 +4217,7 @@ class Software{
  clear(){}
  render(cam,chunks,actors){
   const {W,H,eye,axes,haze,sun,sky,scale,mist,contact,night}=cam;
-  const g=this.g,hw=W/2,hh=H/2,lens=scale[1]*hh;
+  const g=this.g,hw=W/2,hh=(1-cam.center[1])*H/2,lensX=scale[0]*W/2,lens=scale[1]*H/2;
   if(this.W!==W||this.H!==H){
    this.W=W;this.H=H;this.depth=new Float32Array(W*H);
    this.tile=document.createElement('canvas');this.tile.width=W;this.tile.height=H;
@@ -4229,9 +4232,23 @@ class Software{
   g.fillStyle='rgb('+haze.map(byte).join(',')+')';g.fillRect(0,0,W,H);
   const [A,B,F]=axes;
   if(sky?.complete&&sky.naturalWidth){
-   const w=max(W*1.16,lens*(cam.ocean?2.66:cam.panorama?3.06:2.68)),h=lens*(cam.ocean?1.22:cam.panorama?1.34:1.61);
-   g.save();g.translate(hw,hh);g.rotate(atan2(A[1],B[1]));
-   g.drawImage(sky,-w/2-lens*atan2(F[0],F[2]),-h*(cam.ocean?.662:cam.panorama?.37:.255)+lens*asin(F[1]),w,h);g.restore();
+   const roll=atan2(A[1],B[1]),span=hw+hh*abs(roll)+2;
+   const w=max(W*1.16,H>W?2*span:0,lens*(cam.ocean?2.66:cam.panorama?3.06:2.68)),h=lens*(cam.ocean?1.22:cam.panorama?1.34:1.61);
+   const pan=-w/2-lens*atan2(F[0],F[2]);
+   const left=H>W?max(span-w,min(-span,pan)):pan;
+   const top=-h*(cam.ocean?.662:cam.panorama?.37:.255)+lens*asin(F[1]);
+   g.save();g.translate(hw,hh);g.rotate(roll);
+   g.drawImage(sky,left,top,w,h);
+   // Fade the top of the panorama into the sky on tall screens. This keeps
+   // the horizon fixed without stretching bright points into vertical lines.
+   const upper=-hh-hw*abs(roll)-2,fade=top+.14*h;
+   if(H>W&&fade>upper){
+    const skyTone=night?'#111a40':cam.alpine||cam.ocean?'#104e96':'#416395';
+    const blend=g.createLinearGradient(0,top+1,0,fade);
+    blend.addColorStop(0,skyTone);blend.addColorStop(1,skyTone+'00');
+    g.fillStyle=blend;g.fillRect(left,upper,w,fade-upper);
+   }
+   g.restore();
   }
   const rx=eye[0],ry=eye[1],rz=eye[2],hi=H-1,wi=W-1;
 
@@ -4242,7 +4259,7 @@ class Software{
    const X=contact[0],Y=contact[1],Z=contact[2];
    const fogK=mist*1.08;
    const ai=.61-.09*night,bi=.72-.1*night,ci=.90-.058*night;
-   const aa=A[0]*lens,ab=A[1]*lens,ac=A[2]*lens,ba=B[0]*-lens,bb=B[1]*-lens,bc=B[2]*-lens;
+   const aa=A[0]*lensX,ab=A[1]*lensX,ac=A[2]*lensX,ba=B[0]*-lens,bb=B[1]*-lens,bc=B[2]*-lens;
    const ca=F[0],cb=F[1],cc=F[2];
    // Barycentric edge steps avoid temporary Vector objects on mobile.
    for(let i=0;i<end;i+=30){
@@ -4424,6 +4441,21 @@ const horizon=new Image();
 horizon.src=root.RiderFiles?.ocean||new URL('../assets/ocean.webp',document.currentScript.src).href;
 const summit=new Image();
 summit.src=root.RiderFiles?.summit||new URL('../assets/summit.webp',document.currentScript.src).href;
+// Mobile browser controls can take more height in landscape than width
+// in portrait. Reuse the actual landscape playing height after a rotation.
+// A different display (including a foldable's other screen) starts fresh.
+let landscape=null;
+function referenceEdge(w,h){
+ const screen=root.screen;
+ if(!screen||!root.matchMedia('(pointer: coarse)').matches)return min(w,h);
+ const short=min(screen.width,screen.height),long=max(screen.width,screen.height);
+ if(w>h&&screen.width>screen.height&&h<=short&&w>short){
+  landscape={short,long,height:h};
+ }else if(w<h&&screen.width<screen.height&&landscape?.short===short&&landscape.long===long){
+  return min(w,landscape.height);
+ }
+ return min(w,h);
+}
 class Descent{
  constructor(view,scenes,software=false){
   this.view=view;this.scenes=scenes;
@@ -4474,6 +4506,8 @@ class Descent{
  }
  resize(){
   const w=this.view.clientWidth||innerWidth,h=this.view.clientHeight||innerHeight;
+  // Compute framing in CSS pixels, independently of render resolution.
+  this.aspect=w/h;this.edgeRatio=referenceEdge(w,h)/h;
   const ratio=min(devicePixelRatio||1,this.lite?1:1.75,sqrt((this.lite?340000:1970000)/(w*h)))*this.dynamic;
   this.W=max(1,floor(w*ratio));this.H=max(1,floor(h*ratio));
   if(this.view.width!==this.W)this.view.width=this.W;
@@ -4488,7 +4522,7 @@ class Descent{
   if(key==='slam')this.kick=.19;
  }
  camera(s,dt){
-  const m=s.mountain,d=s.local,a=m.at(d),mobile=this.W/this.H<.85,ratio=this.W/this.H;
+  const m=s.mountain,d=s.local,a=m.at(d),ratio=this.aspect;
   const key=s.course.key,alpine=key==='alps',ocean=key==='beach';
   const weather=RiderWeather.profiles[key];
   const smooth=(k)=>1-exp(-k*dt),rush=clamp((s.speed-12)/34),force=this.reduced?0:sin(this.surge/.59*PI);
@@ -4502,14 +4536,14 @@ class Descent{
   const ang=m.at(d+8),bend=m.at(d+17);
   const sway=flourish*(RiderFreestyle.moves[s.style.current?.dir]?.side||1);
   const yaw=a.yaw*.65+ang.yaw*.35+this.turn*(this.reduced?0:ocean?.08:s.hell?.028:.067)+.13*sway+(ocean&&!s.hell?.067:0);
-  const pitch=ocean?.074+(s.hell?.09:0)+.17*a.pitch+.13*ang.pitch:max(.10,a.pitch*.59+ang.pitch*.29+(mobile?.113:.103)+.026*rush+(s.hell ? .067 : 0));
+  const pitch=ocean?.074+(s.hell?.09:0)+.17*a.pitch+.13*ang.pitch:max(.10,a.pitch*.59+ang.pitch*.29+.103+.026*rush+(s.hell ? .067 : 0));
   const fwd=[sin(yaw)*cos(pitch),-sin(pitch),cos(yaw)*cos(pitch)];
   const axis=norm(cross(Y,fwd)),up=cross(fwd,axis);
   const roll=this.reduced?0:clamp(a.bank*.19-this.turn*(s.hell?.045:ocean?.109:.095)+sway*.09+(bend.yaw-a.yaw)*.17,-.125,.125);
   const right=add(mul(axis,cos(roll)),mul(up,sin(roll)));
   const contact=m.point(d,s.x),ground=surface(m,d,s.x);
-  const trail=(ocean?(mobile?.63:1.32):.11)+(s.dog?(mobile?.58:.21):0)+(mobile?5.26:4.87)+(this.reduced?.33:.47*rush)+min(1.15,s.y*.132)+(s.hell ? .53 : 0);
-  const height=(ocean?(mobile?2.84:2.45):mobile?2.85:2.18)+rush*.29+(this.reduced?0:s.impact*(-.23))+(s.hell?.95:0);
+  const trail=(ocean?1.32:.11)+(s.dog?.21:0)+4.87+(this.reduced?.33:.47*rush)+min(1.15,s.y*.132)+(s.hell ? .53 : 0);
+  const height=(ocean?2.45:2.18)+rush*.29+(this.reduced?0:s.impact*(-.23))+(s.hell?.95:0);
   let eye=add(add(contact,mul(a.f,-trail)),mul(ground.y,height));
   if(ocean){
     eye=m.point(d-trail,s.x*(s.hell?.73:.61),height);
@@ -4520,8 +4554,13 @@ class Descent{
   const rumble=this.reduced?0:sin(s.time*140)*(.011*rush+this.kick*.23);
   eye=add(eye,mul(axis,-.91*sway+(s.dog?clamp((s.dog.x-s.x)*.18,-.34,.34):0)));
   eye[1]+=rumble+this.cameraY*(s.hell ? .43 : .765)+max(0,this.cameraY-5)*.235;
-  const phi=(mobile?71:ocean?61:56)+(this.reduced?4:11*rush+force*4+(s.buff.dash?5:0)+s.impact*3+5.2*this.boostLens-13*flourish);
-  const zoom=1/Math.tan(phi*PI/360);
+  const phi=(ocean?61:56)+(this.reduced?4:11*rush+force*4+(s.buff.dash?5:0)+s.impact*3+5.2*this.boostLens-13*flourish);
+  // The landscape lens is calibrated on the short edge. Swapping W and H
+  // leaves the focal length in pixels and every projected object size intact.
+  const zoom=this.edgeRatio/Math.tan(phi*PI/360);
+  // Shift the framing down on tall screens without tilting or moving the
+  // camera. This keeps the rider below the sightline and clear of the dial.
+  const center=[0,-.34*(1-this.edgeRatio)];
   const sun=weather.sun,lx=norm(cross(Y,sun)),ly=norm(cross(sun,lx));
   const dark=night.has(key);
   const haze=weather.haze;
@@ -4538,7 +4577,7 @@ class Descent{
    axes=[x,cross(z,x),z];
   }
   return {eye,axes,W:this.W,H:this.H,ocean,trail,course:s.course.id,keyColor:weather.keyColor,fill:weather.fill,
-   carving:this.turn,jump:s.y,illum:force,scale:[zoom/ratio,zoom],
+   carving:this.turn,jump:s.y,illum:force,center,scale:[zoom/ratio,zoom],
    track:col(s.course.colors[1]),glow:col(RiderData.boards[s.board][2]||s.ride.colors[2]),
    buddy:s.dog?m.point(d-s.dog.lag,s.dog.x):contact,pilot:s.dog?1:0,
    motion:this.reduced?0:s.hell?.29*rush+.24*force:clamp((s.speed-9)/23)+this.boostLens*.75,
