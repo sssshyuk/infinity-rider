@@ -1439,6 +1439,7 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
 (function(root){
   'use strict';
   const STEP=300, LANE=3, AIR=.64, APEX=1.8;
+  const PACE=1.05, REPLAY='GS4';
   // Metres and required lane (-1 / 0 / 1).
   const sections=[
     [[45,-1],[76,0],[104,1],[132,0],[160,-1],[186,1],[211,0],[235,-1],[258,-1],[282,0]],
@@ -1466,10 +1467,14 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
   // A step at every 300 m, including beyond the first kilometre.
   // The tail approaches 63 m/s so every jump and lane change stays possible.
   const stage=z=>Math.floor(z/STEP);
-  function speed(z){
+  // Old GS3 replays must cross each gate on the original tick. The new
+  // opening is 5% faster, with the same safe limit in the endless section.
+  function speedAt(z,pace){
     const n=stage(z),k=Math.max(0,n-3);
-    return 26+5*Math.min(3,n)+22*k/(k+5);
+    return (26+5*Math.min(3,n))*pace+(63-41*pace)*k/(k+5);
   }
+  const speed=z=>speedAt(z,PACE);
+  const originalSpeed=z=>speedAt(z,1);
   // The first 50 gates preserve the familiar opening. Subsequent sequences
   // use 30 m for double changes and at least 52 m between two jump gates.
   const offsets=[17,35,52,70,87,117,134,152,169,187,217,234,252,269,287];
@@ -1489,7 +1494,8 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
     return index<50?layout(course)[index]:extend(course,Math.floor((index-50)/15))[(index-50)%15];
   }
   class Trial{
-    constructor(s,practiceGate=0){
+    constructor(s,practiceGate=0,velocity=speed){
+      this.velocity=velocity;
       this.course=s.course.id;
       this.practice=Number.isSafeInteger(practiceGate)&&practiceGate>0&&practiceGate<=1e9?practiceGate:0;
       this.next=Math.max(0,this.practice-3);
@@ -1502,7 +1508,7 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
       s.x=s.target=prior?.x||0;
       s.dist=s.local=Math.max(0,this.gate.z-45);
       s.hp=1;s.shield=s.armor=s.revive=s.home=false;
-      s.chase=0;s.momentum=s.speed=speed(s.local);
+      s.chase=0;s.momentum=s.speed=this.velocity(s.local);
       this.level=stage(s.local);
       if(s.dog)s.dog.x=s.x+(s.x>0?-1.48:1.48);
     }
@@ -1547,12 +1553,12 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
       }
       this.prevLane=s.target;this.pressed=false;this.tick++;
       s.time+=dt;
-      s.speed=s.momentum=speed(z0);
+      s.speed=s.momentum=this.velocity(z0);
       s.peak=Math.max(s.peak,s.speed);
       const boundary=(this.level+1)*STEP;
       const candidate=z0+s.speed*dt;
       const z=Math.min(this.finish,candidate<boundary?candidate:
-        boundary+(dt-(boundary-z0)/s.speed)*speed(boundary));
+        boundary+(dt-(boundary-z0)/s.speed)*this.velocity(boundary));
       const a=s.mountain.at(z0),b=s.mountain.at(z);
       s.drop+=a.p[1]-b.p[1];s.slope=b.pitch;
       // The same steering, gravity and hitbox for every course and rider.
@@ -1569,7 +1575,7 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
       }
       s.dist=s.local=z;
       if(stage(z)>this.level){
-        this.level=stage(z);s.momentum=s.speed=speed(z);s.peak=Math.max(s.peak,s.speed);
+        this.level=stage(z);s.momentum=s.speed=this.velocity(z);s.peak=Math.max(s.peak,s.speed);
         s.emit('accelerate');
       }
       if(s.dog){
@@ -1599,13 +1605,14 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
   }
   // Kept free of DOM, game rendering and privileged services. The limit
   // bounds CPU work per rejected submission, not how long play can continue.
-  function verify(course,ticks,controls){
+  function verify(course,ticks,controls,version=REPLAY){
+    if(version!==REPLAY&&version!=='GS3')return null;
     if(!Number.isInteger(course)||course<0||course>=22||!Number.isInteger(ticks)||
       ticks<=0||ticks>324000||!Array.isArray(controls)||!controls.length||controls.length>24000)return null;
     const plane={p:[0,0,0],pitch:0};
     const s={course:{id:course},x:0,y:0,vx:0,vy:0,peak:0,drop:0,impact:0,vaults:0,time:0,
       mountain:{at:()=>plane},emit:()=>{}};
-    const h=new Trial(s);h.replaying=true;
+    const h=new Trial(s,0,version==='GS3'?originalSpeed:speed);h.replaying=true;
     let cursor=0;
     for(let i=0;i<ticks&&!s.over;i++){
       if(cursor<controls.length){
@@ -1620,7 +1627,7 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
     }
     return s.over&&h.tick===ticks&&cursor===controls.length?{distance:s.dist,gates:h.next}:null;
   }
-  const api={Trial,layout,extend,gateAt,labels,LANE,STEP,AIR,speed,stage,verify};
+  const api={Trial,layout,extend,gateAt,labels,LANE,STEP,AIR,PACE,REPLAY,speed,stage,verify};
   root.RiderHell=api;
   if(typeof module!=='undefined')module.exports=api;
 })(globalThis);
@@ -1633,7 +1640,7 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
   'use strict';
   const {courses,riders,powers,SONJI} = root.RiderData || require('./worlds.js');
   const patterns=root.RiderPatterns||require('./patterns.js');
-  const {Trial}=root.RiderHell||require('./hell.js');
+  const {Trial,PACE}=root.RiderHell||require('./hell.js');
   const getMountain=root.RiderMountain||require('./mountain.js');
   const {moves,Freestyle,INTERVAL}=root.RiderFreestyle||require('./freestyle.js');
   const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));
@@ -1977,6 +1984,8 @@ dialog[data-screen=riders]{width:min(94vw,820px)}
         v=Math.min(53,Math.max(v,21)*thrust);
       }else if(b.dash||b.grind)v*=b.dash?1.52:1.28;
       if(this.stun>0)v*=.78;
+      // Scale forward movement only. Input, gravity and effect timers keep real seconds.
+      v*=PACE;
       this.speed=v*slow;
       this.peak=Math.max(this.peak,this.speed);
       this.impact=Math.max(0,this.impact-dt*3.7);
@@ -5008,26 +5017,28 @@ function pack(s){
   while(n>=32){out+=alphabet[32+(n&31)];n>>>=5;}
   out+=alphabet[n];before=tick;
  }
- return ['GS3',s.start,s.rider,h.tick,out].join('.');
+ return [judge.REPLAY,s.start,s.rider,h.tick,out].join('.');
 }
 function unpack(raw){
  if(typeof raw!=='string'||raw.length>65536)return;
- const m=/^GS3\.(\d{1,2})\.(\d{1,2})\.(\d{1,6})\.([a-zA-Z0-9_-]+)$/.exec(raw.trim());
- if(!m||+m[1]>=22||+m[2]>=17||+m[3]>324000)return;
+ const m=/^(GS[34])\.(\d{1,2})\.(\d{1,2})\.(\d{1,6})\.([a-zA-Z0-9_-]+)$/.exec(raw.trim());
+ if(!m)return;
+ const [,version,course,rider,ticks,encoded]=m;
+ if(+course>=22||+rider>=17||+ticks>324000)return;
  const controls=[];
  let tick=0,n=0,shift=0;
- for(const char of m[4]){
+ for(const char of encoded){
   const b=alphabet.indexOf(char);
   n|=(b&31)<<shift;
   if(b>=32){shift+=5;if(shift>20)return;continue;}
   if((controls.length===0)!==(n<8)||controls.length>=24000)return;
   tick+=n>>>3;
-  if(tick>=+m[3])return;
+  if(tick>=+ticks)return;
   controls.push(tick*8+(n&7));shift=n=0;
  }
  if(shift)return;
- const valid=judge.verify(+m[1],+m[3],controls);
- if(valid)return {...valid,course:+m[1],rider:+m[2]};
+ const valid=judge.verify(+course,+ticks,controls,version);
+ if(valid)return {...valid,course:+course,rider:+rider};
 }
 function standings(rows,course=-1){
  const best=new Map();
